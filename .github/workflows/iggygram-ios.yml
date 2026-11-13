@@ -1,0 +1,88 @@
+name: iggygram iOS
+
+# Builds an IPA of Telegram-iOS release-13.2 with docs/ios.patch applied,
+# for installing through AltStore / SideStore (they sign it with the
+# user's Apple ID). Repository secrets: IGGYGRAM_DC_IP, IGGYGRAM_DC_PORT.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # macOS 27 with Xcode 27.1 (versions.json of release-13.2). A preview
+    # image on GitHub Actions as of 2026-11.
+    runs-on: xcode-27
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Free disk space
+        run: |
+          df -h /
+          # Only the Xcode the build needs stays.
+          XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          for app in /Applications/Xcode_*.app; do
+            case "$app" in
+              */Xcode_$XCODE_VERSION.app) ;;
+              *) [ -L "$app" ] || sudo rm -rf "$app" ;;
+            esac
+          done
+          xcrun simctl delete all 2>/dev/null || true
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches /usr/local/share/android-sdk ~/Library/Android 2>/dev/null || true
+          df -h /
+
+      - name: Put the server's address in
+        env:
+          DC_IP: ${{ secrets.IGGYGRAM_DC_IP }}
+          DC_PORT: ${{ secrets.IGGYGRAM_DC_PORT }}
+        run: |
+          if [ -z "$DC_IP" ] || [ -z "$DC_PORT" ]; then
+            echo "Set the repository secrets IGGYGRAM_DC_IP and IGGYGRAM_DC_PORT" >&2
+            exit 1
+          fi
+          FILE=submodules/TelegramCore/Sources/Network/Network.swift
+          sed -i '' -e "s/IGGYGRAM_DC_IP/$DC_IP/" -e "s/IGGYGRAM_DC_PORT/$DC_PORT/" "$FILE"
+          if grep -q IGGYGRAM_DC "$FILE"; then
+            echo "placeholders left in $FILE" >&2
+            exit 1
+          fi
+
+      - name: Select Xcode
+        run: |
+          XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          sudo xcode-select -s /Applications/Xcode_$XCODE_VERSION.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Build
+        run: |
+          set -x
+          # Source paths end up in the binary: build from a fixed place.
+          sudo mkdir -p /Users/Shared
+          cp -R "$GITHUB_WORKSPACE" /Users/Shared/
+          mv "/Users/Shared/$(basename "$GITHUB_WORKSPACE")" /Users/Shared/telegram-ios
+          cd /Users/Shared/telegram-ios
+
+          BUILD_NUMBER=$(( $(git rev-list --count HEAD) + $(cat build_number_offset) ))
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot=/private/var/tmp/_bazel_containerhost \
+            build \
+            --configurationPath=build-system/iggygram-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber="$BUILD_NUMBER"
+
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp bazel-bin/Telegram/Telegram.ipa "$GITHUB_WORKSPACE/out/iggygram.ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/out/iggygram.ipa"
+          df -h /
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iggygram-ios
+          path: out/iggygram.ipa
+          retention-days: 14

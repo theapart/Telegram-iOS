@@ -71,9 +71,11 @@ config_setting(
     },
 )
 
+# iggygram: no extensions. A free Apple ID (AltStore) signs at most 10 app
+# ids a week, and each extension takes one.
 bool_flag(
     name = "disableExtensions",
-    build_setting_default = False,
+    build_setting_default = True,
     visibility = ["//visibility:public"],
 )
 
@@ -641,7 +643,7 @@ plist_fragment(
     template =
     """
     <key>CFBundleDisplayName</key>
-    <string>Telegram</string>
+    <string>Iggygram</string>
     """
 )
 
@@ -1696,7 +1698,7 @@ plist_fragment(
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Telegram</string>
+    <string>Iggygram</string>
     <key>CFBundleIdentifier</key>
     <string>{telegram_bundle_id}</string>
     <key>CFBundleName</key>
