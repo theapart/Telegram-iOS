@@ -51,6 +51,39 @@ jobs:
             exit 1
           fi
 
+      - name: Renew the fake provisioning profiles
+        run: |
+          # The verification profiles in the repository expired on 2026-10-30
+          # and rules_apple refuses expired ones. They are signed with the
+          # repository's own self-signed certificate (valid until 2030):
+          # sign them again, the same but for a later ExpirationDate.
+          set -e
+          DIR=build-system/fake-codesigning
+          WORK=$(mktemp -d)
+          # OpenSSL 3 needs -legacy for this p12; LibreSSL does not know it.
+          openssl pkcs12 -in $DIR/certs/SelfSigned.p12 -passin pass: -nodes -legacy -out $WORK/id.pem 2>/dev/null \
+            || openssl pkcs12 -in $DIR/certs/SelfSigned.p12 -passin pass: -nodes -out $WORK/id.pem
+          for profile in $DIR/profiles/*.mobileprovision; do
+            openssl smime -inform der -verify -noverify -in "$profile" -out $WORK/in.plist 2>/dev/null
+            python3 -c '
+          import datetime, plistlib, sys
+          with open(sys.argv[1], "rb") as file:
+              profile = plistlib.load(file)
+          now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+          profile["ExpirationDate"] = now + datetime.timedelta(days=365)
+          profile.pop("DER-Encoded-Profile", None)
+          with open(sys.argv[2], "wb") as file:
+              plistlib.dump(profile, file)
+          ' $WORK/in.plist $WORK/out.plist
+            openssl smime -sign -binary -nodetach -signer $WORK/id.pem -inkey $WORK/id.pem \
+              -outform der -in $WORK/out.plist -out "$profile"
+          done
+          rm -rf $WORK
+          # As the build reads it (rules_apple: security, else openssl).
+          (security cms -D -i $DIR/profiles/Telegram.mobileprovision 2>/dev/null \
+            || openssl smime -inform der -verify -noverify -in $DIR/profiles/Telegram.mobileprovision 2>/dev/null) \
+            | grep -A1 ExpirationDate
+
       - name: Select Xcode
         run: |
           XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
