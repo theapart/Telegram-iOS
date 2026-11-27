@@ -565,10 +565,26 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         
         let baseAppBundleId = Bundle.main.bundleIdentifier!
         let appGroupName = "group.\(baseAppBundleId)"
-        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
+        // iggygram: some sideloading tools sign the app without its app group. Its container is
+        // nil then, and the launch stopped at "Error 2" below, leaving an empty (black) window.
+        // The extensions are off in this build, so nothing else shares the container: the data
+        // stays in the app's own Application Support, and the passcode's keychain items in the
+        // app's own keychain group (the app group's name is no keychain group without it).
+        var maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        var passcodeSharedKeychainAccessGroup: String?
+        if maybeAppGroupUrl == nil {
+            if let supportUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+                let privateUrl = supportUrl.appendingPathComponent("iggygram-container", isDirectory: true)
+                if (try? FileManager.default.createDirectory(at: privateUrl, withIntermediateDirectories: true)) != nil {
+                    maybeAppGroupUrl = privateUrl
+                }
+            }
+            passcodeSharedKeychainAccessGroup = BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+            NSLog("iggygram: no app group \(appGroupName), data in \(maybeAppGroupUrl?.path ?? "nil")")
+        }
+        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService, sharedKeychainAccessGroup: passcodeSharedKeychainAccessGroup), privateAccessGroup: {
             BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
         })
-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
         
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig

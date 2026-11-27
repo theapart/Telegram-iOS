@@ -56,9 +56,12 @@ jobs:
           # The verification profiles in the repository expired on 2026-10-30
           # and rules_apple refuses expired ones. They are signed with the
           # repository's own self-signed certificate (valid until 2030):
-          # sign them again, the same but for a later ExpirationDate.
+          # sign them again, with a later ExpirationDate and with our bundle
+          # id in place of Telegram's (Make.py picks a profile by its
+          # application-identifier, rules_apple checks the app group).
           set -e
           DIR=build-system/fake-codesigning
+          BUNDLE_ID=$(python3 -c 'import json;print(json.load(open("build-system/iggygram-configuration.json"))["bundle_id"])')
           WORK=$(mktemp -d)
           # OpenSSL 3 needs -legacy for this p12; LibreSSL does not know it.
           openssl pkcs12 -in $DIR/certs/SelfSigned.p12 -passin pass: -nodes -legacy -out $WORK/id.pem 2>/dev/null \
@@ -72,9 +75,18 @@ jobs:
           now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
           profile["ExpirationDate"] = now + datetime.timedelta(days=365)
           profile.pop("DER-Encoded-Profile", None)
+          def rename(value):
+              if isinstance(value, str):
+                  return value.replace("ph.telegra.Telegraph", sys.argv[3])
+              if isinstance(value, list):
+                  return [rename(item) for item in value]
+              if isinstance(value, dict):
+                  return {key: rename(item) for key, item in value.items()}
+              return value
+          profile["Entitlements"] = rename(profile["Entitlements"])
           with open(sys.argv[2], "wb") as file:
               plistlib.dump(profile, file)
-          ' $WORK/in.plist $WORK/out.plist
+          ' $WORK/in.plist $WORK/out.plist "$BUNDLE_ID"
             openssl smime -sign -binary -nodetach -signer $WORK/id.pem -inkey $WORK/id.pem \
               -outform der -in $WORK/out.plist -out "$profile"
           done
@@ -82,7 +94,7 @@ jobs:
           # As the build reads it (rules_apple: security, else openssl).
           (security cms -D -i $DIR/profiles/Telegram.mobileprovision 2>/dev/null \
             || openssl smime -inform der -verify -noverify -in $DIR/profiles/Telegram.mobileprovision 2>/dev/null) \
-            | grep -A1 ExpirationDate
+            | grep -A1 -E 'ExpirationDate|application-identifier'
 
       - name: Select Xcode
         run: |

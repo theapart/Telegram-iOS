@@ -14,7 +14,7 @@ plist_fragment(
     template =
     """
     <key>CFBundleIdentifier</key>
-    <string>org.telegram.QrStudioMetalSources</string>
+    <string>org.iggygram.QrStudioMetalSources</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleName</key>

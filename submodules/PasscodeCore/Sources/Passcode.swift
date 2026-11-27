@@ -14,12 +14,16 @@ public struct PasscodeConfiguration: Equatable, Sendable {
     public let processRole: ProcessRole
     public let biometricKeychainService: String?
     public let keychainScope: String?
+    /// iggygram: the keychain access group of the shared passcode items when the process has no
+    /// app group (a sideloading tool signed it without one); nil: the app group itself.
+    public let sharedKeychainAccessGroup: String?
 
-    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil) {
+    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil, sharedKeychainAccessGroup: String? = nil) {
         self.appGroupIdentifier = appGroupIdentifier
         self.processRole = processRole
         self.biometricKeychainService = biometricKeychainService
         self.keychainScope = keychainScope
+        self.sharedKeychainAccessGroup = sharedKeychainAccessGroup
     }
 }
 
@@ -73,6 +77,9 @@ public final class PasscodeEnvironment: @unchecked Sendable {
         self.mutex.lock()
         defer { self.mutex.unlock() }
         guard let configuration = self.configuration else { throw PasscodeError.unavailable }
+        if let group = configuration.sharedKeychainAccessGroup, !group.isEmpty {
+            return group
+        }
         return configuration.appGroupIdentifier
     }
 

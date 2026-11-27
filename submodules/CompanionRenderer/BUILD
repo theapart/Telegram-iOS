@@ -5,7 +5,7 @@ load("//build-system/bazel-utils:plist_fragment.bzl", "plist_fragment")
 plist_fragment(
     name = "CompanionResourcesInfo",
     extension = "plist",
-    template = "<key>CFBundleIdentifier</key><string>org.telegram.CompanionResources</string><key>CFBundleName</key><string>CompanionResources</string>",
+    template = "<key>CFBundleIdentifier</key><string>org.iggygram.CompanionResources</string><key>CFBundleName</key><string>CompanionResources</string>",
 )
 apple_resource_bundle(
     name = "CompanionResources",

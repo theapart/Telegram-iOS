@@ -9,7 +9,7 @@ plist_fragment(
     extension = "plist",
     template = """
     <key>CFBundleIdentifier</key>
-    <string>org.telegram.WalletSendAmountMetalSources</string>
+    <string>org.iggygram.WalletSendAmountMetalSources</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleName</key>
