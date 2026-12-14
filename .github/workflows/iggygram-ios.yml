@@ -1,0 +1,197 @@
+name: iggygram iOS
+
+# Builds an IPA of Telegram-iOS (release-13.5+) with docs/ios.patch applied,
+# for installing through AltStore / SideStore / ESign / Sideloadly.
+# Repository secrets: IGGYGRAM_DC_IP, IGGYGRAM_DC_PORT.
+
+on:
+  workflow_dispatch:
+    inputs:
+      fast_build:
+        description: "Faster test build (disables Swift WMO; slightly larger IPA)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    # macOS 27 with Xcode 27.1 (versions.json of release-13.5).
+    runs-on: xcode-27
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          df -h /
+          # Only the Xcode the build needs stays.
+          XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          for app in /Applications/Xcode_*.app; do
+            case "$app" in
+              */Xcode_$XCODE_VERSION.app) ;;
+              *) [ -L "$app" ] || sudo rm -rf "$app" ;;
+            esac
+          done
+          xcrun simctl delete all 2>/dev/null || true
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches /usr/local/share/android-sdk ~/Library/Android 2>/dev/null || true
+          df -h /
+
+      - name: Put the server's address in and sanity-check the patch
+        env:
+          DC_IP: ${{ secrets.IGGYGRAM_DC_IP }}
+          DC_PORT: ${{ secrets.IGGYGRAM_DC_PORT }}
+        run: |
+          if [ -z "$DC_IP" ] || [ -z "$DC_PORT" ]; then
+            echo "Set the repository secrets IGGYGRAM_DC_IP and IGGYGRAM_DC_PORT" >&2
+            exit 1
+          fi
+          FILE=submodules/TelegramCore/Sources/Network/Network.swift
+          sed -i '' -e "s/IGGYGRAM_DC_IP/$DC_IP/" -e "s/IGGYGRAM_DC_PORT/$DC_PORT/" "$FILE"
+          if grep -q IGGYGRAM_DC "$FILE"; then
+            echo "placeholders left in $FILE" >&2
+            exit 1
+          fi
+          if grep -q "149\.154\." "$FILE"; then
+            echo "Telegram DC IPs left in $FILE" >&2
+            exit 1
+          fi
+          if grep -q "MIIBCgKCAQEA6LszBcC1" submodules/MtProtoKit/Sources/MTDatacenterAuthMessageService.m; then
+            echo "Telegram RSA key left in MTDatacenterAuthMessageService.m" >&2
+            exit 1
+          fi
+
+      - name: Apply iggygram branding and renew fake provisioning profiles
+        run: |
+          set -e
+          python3 - <<'PY'
+          import json, os, pathlib, re
+
+          cfg = json.load(open("build-system/iggygram-configuration.json"))
+          bundle_id = cfg["bundle_id"]
+          versions = json.load(open("versions.json"))
+          ser = pathlib.Path("submodules/TelegramCore/Sources/State/Serialization.swift").read_text()
+          m_layer = re.search(r"func\s+currentLayer\s*\(\)\s*->\s*UInt\s*\{\s*return\s+(\d+)", ser)
+          layer = m_layer.group(1) if m_layer else "unknown"
+          print(f"Telegram-iOS app={versions.get('app')} xcode={versions.get('xcode')} layer={layer} bundle_id={bundle_id}")
+
+          # 1. Telegram/BUILD: display name, bundle name, theme UTI.
+          tb = pathlib.Path("Telegram/BUILD")
+          text = tb.read_text()
+          if 'name = "disableExtensions"' not in text:
+              raise SystemExit("disableExtensions flag missing in Telegram/BUILD")
+          text = re.sub(
+              r"(<key>CFBundle(?:Display)?Name</key>\s*<string>)Telegram(</string>)",
+              r"\1Iggygram\2",
+              text,
+          )
+          text = text.replace(
+              "<string>Telegram iOS Color Theme File</string>",
+              "<string>Iggygram Color Theme File</string>",
+          )
+          text = text.replace(
+              "<string>org.telegram.Telegram-iOS.theme</string>",
+              f"<string>{bundle_id}.theme</string>",
+          )
+          tb.write_text(text)
+
+          # 2. Resource bundles in submodules/ and third-party/: org.telegram.* -> <bundle_id>.*
+          rewritten = 0
+          for root_name in ("submodules", "third-party"):
+              for path in pathlib.Path(root_name).rglob("BUILD"):
+                  s = path.read_text()
+                  ns = s.replace("<string>org.telegram.", f"<string>{bundle_id}.")
+                  if ns != s:
+                      path.write_text(ns)
+                      rewritten += 1
+          print(f"Rewrote org.telegram.* bundle ids in {rewritten} BUILD files")
+          PY
+
+          # 3. Renew the expired fake provisioning profiles with a fixed future
+          # ExpirationDate and our bundle_id so rules_apple accepts them.
+          DIR=build-system/fake-codesigning
+          BUNDLE_ID=$(python3 -c 'import json;print(json.load(open("build-system/iggygram-configuration.json"))["bundle_id"])')
+          WORK=$(mktemp -d)
+          # OpenSSL 3 needs -legacy for this p12; LibreSSL does not know it.
+          openssl pkcs12 -in $DIR/certs/SelfSigned.p12 -passin pass: -nodes -legacy -out $WORK/id.pem 2>/dev/null \
+            || openssl pkcs12 -in $DIR/certs/SelfSigned.p12 -passin pass: -nodes -out $WORK/id.pem
+          for profile in $DIR/profiles/*.mobileprovision; do
+            openssl smime -inform der -verify -noverify -in "$profile" -out $WORK/in.plist 2>/dev/null
+            python3 -c '
+          import datetime, plistlib, sys
+          with open(sys.argv[1], "rb") as file:
+              profile = plistlib.load(file)
+          profile["ExpirationDate"] = datetime.datetime(2030, 1, 1, 0, 0, 0)
+          profile.pop("DER-Encoded-Profile", None)
+          def rename(value):
+              if isinstance(value, str):
+                  return value.replace("ph.telegra.Telegraph", sys.argv[3])
+              if isinstance(value, list):
+                  return [rename(item) for item in value]
+              if isinstance(value, dict):
+                  return {key: rename(item) for key, item in value.items()}
+              return value
+          profile["Entitlements"] = rename(profile["Entitlements"])
+          with open(sys.argv[2], "wb") as file:
+              plistlib.dump(profile, file)
+          ' $WORK/in.plist $WORK/out.plist "$BUNDLE_ID"
+            openssl smime -sign -binary -nodetach -signer $WORK/id.pem -inkey $WORK/id.pem \
+              -outform der -in $WORK/out.plist -out "$profile"
+          done
+          rm -rf $WORK
+          (security cms -D -i $DIR/profiles/Telegram.mobileprovision 2>/dev/null \
+            || openssl smime -inform der -verify -noverify -in $DIR/profiles/Telegram.mobileprovision 2>/dev/null) \
+            | grep -A1 -E 'ExpirationDate|application-identifier'
+
+      - name: Select Xcode
+        run: |
+          XCODE_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          sudo xcode-select -s /Applications/Xcode_$XCODE_VERSION.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Build
+        run: |
+          set -ex
+          # Source paths end up in the binary: build from a fixed place.
+          # Move instead of cp -R to save time and disk space.
+          sudo mkdir -p /Users/Shared
+          sudo rm -rf /Users/Shared/telegram-ios
+          mv "$GITHUB_WORKSPACE" /Users/Shared/telegram-ios
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cd /Users/Shared/telegram-ios
+
+          # iggygram: disable extensions (free Apple ID / AltStore allows at most
+          # 10 App IDs/week) and keep memory usage in check on 7 GB macOS runners.
+          cat >> "$HOME/.bazelrc" <<'EOF'
+          build --//Telegram:disableExtensions=True
+          build --local_ram_resources=5500
+          EOF
+
+          BUILD_NUMBER=$(( $(cat build_number_offset) + 30000 + GITHUB_RUN_NUMBER ))
+          EXTRA_ARGS=(--enableParallelSwiftmoduleGeneration --noDsym --rustLto=thin)
+          if [ "${{ inputs.fast_build }}" = "true" ]; then
+            EXTRA_ARGS+=(--noWmo)
+          fi
+
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot=/private/var/tmp/_bazel_containerhost \
+            build \
+            --configurationPath=build-system/iggygram-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber="$BUILD_NUMBER" \
+            "${EXTRA_ARGS[@]}"
+
+          cp bazel-bin/Telegram/Telegram.ipa "$GITHUB_WORKSPACE/out/iggygram.ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/out/iggygram.ipa"
+          df -h /
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iggygram-ios
+          path: out/iggygram.ipa
+          retention-days: 14

@@ -51,6 +51,9 @@ class BazelCommandLine:
         self.enable_sandbox = False
         self.disable_provisioning_profiles = False
         self.profile_swift = False
+        self.disable_dsym = False
+        self.rust_lto = None
+        self.disable_wmo = False
         self.embed_watch_app = False
         self.watch_api_id = None
         self.watch_api_hash = None
@@ -183,6 +186,17 @@ class BazelCommandLine:
                 '--watchos_cpus=arm64_32'
             ] + self.common_debug_args
         elif configuration == 'release_arm64':
+            release_args = [
+                arg for arg in self.common_release_args
+                if not (self.disable_wmo and arg == '--features=swift.opt_uses_wmo')
+            ]
+            if self.rust_lto is not None:
+                release_args = [
+                    f'--@rules_rust//rust/settings:lto={self.rust_lto}'
+                    if arg.startswith('--@rules_rust//rust/settings:lto=')
+                    else arg
+                    for arg in release_args
+                ]
             self.configuration_args = [
                 # bazel optimized build configuration
                 '-c', 'opt',
@@ -192,13 +206,13 @@ class BazelCommandLine:
 
                 # Always build universal Watch binaries.
                 '--watchos_cpus=arm64_32',
-
+            ] + ([] if self.disable_dsym else [
                 # Generate DSYM files when building.
                 '--apple_generate_dsym',
 
                 # Require DSYM files as build output.
                 '--output_groups=+dsyms',
-            ] + self.common_release_args
+            ]) + release_args
         else:
             raise Exception('Unknown configuration {}'.format(configuration))
         # The message-widget runtime's JSC backend, in every configuration: JSC ships (spec D11, the user's decision of
@@ -650,6 +664,9 @@ def build(bazel, arguments):
         additional_codesigning_output_path=None
     )
 
+    bazel_command_line.disable_dsym = arguments.noDsym
+    bazel_command_line.rust_lto = arguments.rustLto
+    bazel_command_line.disable_wmo = arguments.noWmo
     bazel_command_line.set_configuration(arguments.configuration)
     if arguments.embedWatchApp:
         if arguments.configuration in ('debug_arm64', 'release_arm64'):
@@ -1117,6 +1134,24 @@ if __name__ == '__main__':
         action='store_true',
         default=False,
         help='Enable single-core Swift compile profiling flags.'
+    )
+    buildParser.add_argument(
+        '--noDsym',
+        action='store_true',
+        default=False,
+        help='Skip dSYM generation in release builds (faster CI builds when dSYMs are unused).'
+    )
+    buildParser.add_argument(
+        '--rustLto',
+        choices=['off', 'thin', 'fat'],
+        default=None,
+        help='Override Rust LTO mode in release builds (default: fat).'
+    )
+    buildParser.add_argument(
+        '--noWmo',
+        action='store_true',
+        default=False,
+        help='Disable Swift whole-module optimization in release builds (faster test builds).'
     )
     buildParser.add_argument(
         '--target',

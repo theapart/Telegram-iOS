@@ -474,28 +474,10 @@ func networkEngineRustDisabledReason(appConfiguration: AppConfiguration, engineS
 }
 
 private func resolveNetworkEngine(accountId: AccountRecordId, context: MTContext, factory: NetworkEngineFactory?, settings: NetworkEngineSettings?, rustDisabledReason: String?, isAppExtension: Bool) -> NetworkEngine {
-    let preferredEngine = settings?.engine ?? NetworkEngineSettings.defaultSettings.engine
-    guard let factory = factory else {
-        Logger.shared.log("Network", "Account \(accountId.int64): engine mtProtoKit (no factory, preferred \(preferredEngine.rawValue))")
-        return MtProtoKitEngine(context: context)
-    }
-    if let rustDisabledReason = rustDisabledReason {
-        Logger.shared.log("Network", "Account \(accountId.int64): engine mtProtoKit (\(rustDisabledReason), preferred \(preferredEngine.rawValue))")
-        return MtProtoKitEngine(context: context)
-    }
-    switch preferredEngine {
-    case .mtProtoKit:
-        Logger.shared.log("Network", "Account \(accountId.int64): engine mtProtoKit")
-        return MtProtoKitEngine(context: context)
-    case .rust:
-        if let engine = factory.makeEngine(context: context, isAppExtension: isAppExtension) {
-            Logger.shared.log("Network", "Account \(accountId.int64): engine \(engine.kind.rawValue)")
-            return engine
-        } else {
-            Logger.shared.log("Network", "Account \(accountId.int64): engine mtProtoKit (factory declined rust)")
-            return MtProtoKitEngine(context: context)
-        }
-    }
+    // iggygram: always use MtProtoKit, which carries our server's RSA public key
+    // (the Rust mtproto-engine carries Telegram's built-in keys).
+    Logger.shared.log("Network", "Account \(accountId.int64): engine mtProtoKit (iggygram)")
+    return MtProtoKitEngine(context: context)
 }
 
 private final class NetworkMainSessionDelegate: NetworkEngineSessionDelegate {
@@ -639,26 +621,14 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
                 }
             }
             
-            let seedAddressList: [Int: [String]]
-            
-            if testingEnvironment {
-                seedAddressList = [
-                    1: ["149.154.175.10"],
-                    2: ["149.154.167.40"],
-                    3: ["149.154.175.117"]
-                ]
-            } else {
-                seedAddressList = [
-                    1: ["149.154.175.50", "2001:b28:f23d:f001::a"],
-                    2: ["149.154.167.50", "95.161.76.100", "2001:67c:4e8:f002::a"],
-                    3: ["149.154.175.100", "2001:b28:f23d:f003::a"],
-                    4: ["149.154.167.91", "2001:67c:4e8:f004::a"],
-                    5: ["149.154.171.5", "2001:b28:f23f:f005::a"]
-                ]
-            }
+            // iggygram: one server, DC 1. IGGYGRAM_DC_IP / IGGYGRAM_DC_PORT are
+            // replaced by the build workflow (from its secrets).
+            let seedAddressList: [Int: [String]] = [
+                1: ["IGGYGRAM_DC_IP"]
+            ]
             
             for (id, ips) in seedAddressList {
-                context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: ips.map { MTDatacenterAddress(ip: $0, port: 443, preferForMedia: false, restrictToTcp: false, cdn: false, preferForProxy: false, secret: nil) }))
+                context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: ips.map { MTDatacenterAddress(ip: $0, port: IGGYGRAM_DC_PORT, preferForMedia: false, restrictToTcp: false, cdn: false, preferForProxy: false, secret: nil) }))
             }
             
             context.keychain = keychain
@@ -689,7 +659,9 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
             #endif
             
             if !supplementary {
-                context.setDiscoverBackupAddressListSignal(MTBackupAddressSignals.fetchBackupIps(testingEnvironment, currentContext: context, additionalSource: wrappedAdditionalSource, phoneNumber: phoneNumber, mainDatacenterId: datacenterId))
+                // iggygram: no backup addresses (Google DNS, Firebase, iCloud): there
+                // is one server and nothing else knows of it.
+                let _ = wrappedAdditionalSource
                 let externalRequestVerificationStream = arguments.externalRequestVerificationStream
                 context.setExternalRequestVerification({ nonce in
                     return MTSignal(generator: { subscriber in
