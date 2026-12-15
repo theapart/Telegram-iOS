@@ -102,7 +102,9 @@ jobs:
           rewritten = 0
           for root_name in ("submodules", "third-party"):
               for path in pathlib.Path(root_name).rglob("BUILD"):
-                  s = path.read_text()
+                  if not path.is_file():
+                      continue
+                  s = path.read_text(encoding="utf-8", errors="ignore")
                   ns = s.replace("<string>org.telegram.", f"<string>{bundle_id}.")
                   if ns != s:
                       path.write_text(ns)
