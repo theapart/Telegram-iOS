@@ -169,7 +169,7 @@ jobs:
           # 10 App IDs/week) and keep memory usage in check on 7 GB macOS runners.
           cat >> "$HOME/.bazelrc" <<'EOF'
           build --//Telegram:disableExtensions=True
-          build --local_ram_resources=5500
+          build --local_resources=memory=5500
           EOF
 
           BUILD_NUMBER=$(( $(cat build_number_offset) + 30000 + GITHUB_RUN_NUMBER ))
