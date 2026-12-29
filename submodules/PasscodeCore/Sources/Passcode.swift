@@ -34,6 +34,9 @@ public final class PasscodeEnvironment: @unchecked Sendable {
     private var configuration: PasscodeConfiguration?
     private var resolvePrivateAccessGroup: (() -> String?)?
     private var resolvedPrivateAccessGroup: String?
+    private var didResolvePrivateAccessGroup = false
+    private var resolvedSharedAccessGroup: String?
+    private var didResolveSharedAccessGroup = false
 
     init() {
         
@@ -73,14 +76,70 @@ public final class PasscodeEnvironment: @unchecked Sendable {
         return self.configuration?.processRole == .mainApp
     }
 
-    public func sharedAccessGroup() throws -> String {
+    #if !os(macOS)
+    private enum KeychainGroupProbe {
+        case usable
+        case forbidden
+        case transientError
+    }
+
+    /// iggygram: iOS `SecItemCopyMatching` returns `errSecItemNotFound` even for an access group
+    /// absent from the app's entitlements, whereas `SecItemAdd` enforces entitlements and returns
+    /// `errSecMissingEntitlement` (-34018). Probe once with add+delete so sideloaded builds signed
+    /// without the expected app/keychain group fall back to the default keychain access group.
+    private static func probeKeychainAccessGroup(_ group: String, account: String) -> KeychainGroupProbe {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "org.telegram.passcode.v1.probe",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: false,
+            kSecAttrAccessGroup as String: group
+        ]
+        var insert = base
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        insert[kSecValueData as String] = Data([1])
+        let status = SecItemAdd(insert as CFDictionary, nil)
+        switch status {
+        case errSecSuccess, errSecDuplicateItem:
+            _ = SecItemDelete(base as CFDictionary)
+            return .usable
+        case errSecMissingEntitlement, errSecParam:
+            return .forbidden
+        default:
+            return .transientError
+        }
+    }
+    #endif
+
+    public func sharedAccessGroup() throws -> String? {
         self.mutex.lock()
         defer { self.mutex.unlock() }
         guard let configuration = self.configuration else { throw PasscodeError.unavailable }
+        let candidate: String
         if let group = configuration.sharedKeychainAccessGroup, !group.isEmpty {
-            return group
+            candidate = group
+        } else {
+            candidate = configuration.appGroupIdentifier
         }
-        return configuration.appGroupIdentifier
+        #if os(macOS)
+        return candidate
+        #else
+        if self.didResolveSharedAccessGroup {
+            return self.resolvedSharedAccessGroup
+        }
+        switch Self.probeKeychainAccessGroup(candidate, account: "probe.shared") {
+        case .usable:
+            self.resolvedSharedAccessGroup = candidate
+            self.didResolveSharedAccessGroup = true
+            return candidate
+        case .forbidden:
+            self.resolvedSharedAccessGroup = nil
+            self.didResolveSharedAccessGroup = true
+            return nil
+        case .transientError:
+            return candidate
+        }
+        #endif
     }
 
     func biometricKeychainService() throws -> String {
@@ -93,22 +152,40 @@ public final class PasscodeEnvironment: @unchecked Sendable {
         return service
     }
 
-    public func privateAccessGroup() throws -> String {
+    public func privateAccessGroup() throws -> String? {
         self.mutex.lock()
         defer { self.mutex.unlock() }
         guard let configuration = self.configuration, configuration.processRole == .mainApp else { throw PasscodeError.unavailable }
-        if let group = self.resolvedPrivateAccessGroup { return group }
+        if self.didResolvePrivateAccessGroup { return self.resolvedPrivateAccessGroup }
+        #if os(macOS)
         guard let group = self.resolvePrivateAccessGroup?(), !group.isEmpty else {
             throw PasscodeError.unavailable
         }
-        #if !os(macOS)
-        guard !group.hasPrefix("group."),
-              group.hasSuffix("." + configuration.appGroupIdentifier.dropFirst("group.".count)) else {
-            throw PasscodeError.unavailable
-        }
-        #endif
         self.resolvedPrivateAccessGroup = group
+        self.didResolvePrivateAccessGroup = true
         return group
+        #else
+        if let group = self.resolvePrivateAccessGroup?(),
+           !group.isEmpty,
+           !group.hasPrefix("group."),
+           group.hasSuffix("." + configuration.appGroupIdentifier.dropFirst("group.".count)) {
+            switch Self.probeKeychainAccessGroup(group, account: "probe.private") {
+            case .usable:
+                self.resolvedPrivateAccessGroup = group
+                self.didResolvePrivateAccessGroup = true
+                return group
+            case .forbidden:
+                self.resolvedPrivateAccessGroup = nil
+                self.didResolvePrivateAccessGroup = true
+                return nil
+            case .transientError:
+                return group
+            }
+        }
+        self.resolvedPrivateAccessGroup = nil
+        self.didResolvePrivateAccessGroup = true
+        return nil
+        #endif
     }
 }
 
@@ -131,7 +208,9 @@ final class PasscodeKeychain: PasscodeStorage {
             kSecAttrSynchronizable as String: false
         ]
         #if !os(macOS)
-        query[kSecAttrAccessGroup as String] = try account.hasPrefix("biometric.") ? self.environment.privateAccessGroup() : self.environment.sharedAccessGroup()
+        if let group = try account.hasPrefix("biometric.") ? self.environment.privateAccessGroup() : self.environment.sharedAccessGroup() {
+            query[kSecAttrAccessGroup as String] = group
+        }
         #endif
         return query
     }
@@ -172,7 +251,7 @@ final class PasscodeKeychain: PasscodeStorage {
 
     #if os(macOS)
     private func adoptGroupedItem(_ account: String) -> Data? {
-        guard let group = try? self.environment.sharedAccessGroup(),
+        guard let group = (try? self.environment.sharedAccessGroup()) ?? nil,
               var query = try? self.query(account) else {
             return nil
         }
